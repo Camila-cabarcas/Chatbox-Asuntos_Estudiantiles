@@ -81,3 +81,46 @@ def test_si_la_seccion_no_cabe_usa_el_fragmento_encontrado():
 def test_indice_antiguo_sin_seccion_id_usa_el_fragmento():
     partes = armar_contexto([resultado("z", "seccion", "", texto="texto del fragmento")], FUENTE, 1500)
     assert partes == ["texto del fragmento"]
+
+
+# --- Aviso de vías alternativas (pares de _PARES_RELACIONADOS) ---------------
+
+SUP, INC = "examen-supletorio", "solicitud-incompletos-academicos"
+PAR = Fuente([seccion(SUP, 0), seccion(SUP, 1), seccion(INC, 0), seccion(INC, 1), seccion("a", 0)])
+
+
+def test_aviso_cuando_entran_las_dos_fichas_del_par():
+    partes = armar_contexto([resultado(SUP, "pregunta"), resultado(INC, "pregunta")], PAR, 1500)
+    assert partes[0].startswith("AVISO:")
+    assert SUP.upper() in partes[0] and INC.upper() in partes[0]
+    assert sum(p.startswith("AVISO:") for p in partes) == 1
+
+
+def test_aviso_cuando_la_hermana_entra_como_relacionada():
+    # Solo se encontró el supletorio; la ficha de incompletos entra por el par.
+    partes = armar_contexto([resultado(SUP, "pregunta")], PAR, 1500)
+    assert partes[0].startswith("AVISO:")
+    assert any(p == PAR.seccion(f"{INC}::0").texto for p in partes)
+
+
+def test_sin_aviso_para_fichas_que_no_son_par():
+    partes = armar_contexto([resultado("a", "pregunta"), resultado("b", "pregunta")], FUENTE, 1500)
+    assert not any(p.startswith("AVISO:") for p in partes)
+    partes = armar_contexto([resultado(SUP, "pregunta"), resultado("a", "pregunta")],
+                            Fuente([seccion(SUP, 0), seccion("a", 0)]), 1500)
+    assert not any(p.startswith("AVISO:") for p in partes)
+
+
+def test_aviso_cabe_en_el_presupuesto():
+    rs = [resultado(SUP, "pregunta"), resultado(INC, "pregunta")]
+    tope = sum(estimar_tokens(p) for p in armar_contexto(rs, PAR, 1500))
+    for presupuesto in (tope, tope - 1, tope // 2):
+        partes = armar_contexto(rs, PAR, presupuesto)
+        assert sum(estimar_tokens(p) for p in partes) <= presupuesto
+
+
+def test_sin_aviso_si_el_par_no_incluye_la_ficha_principal():
+    # La ficha principal es "a"; el par entra de relleno y no se presenta como opción.
+    partes = armar_contexto([resultado("a", "pregunta"), resultado(SUP, "pregunta"),
+                             resultado(INC, "pregunta")], PAR, 1500)
+    assert not any(p.startswith("AVISO:") for p in partes)
