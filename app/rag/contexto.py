@@ -21,6 +21,12 @@ completas, sin repetir y sin pasar de un presupuesto de tokens
      (p. ej. cancelación ordinaria vs. extemporánea), la ficha hermana entra
      con baja prioridad y se toma primero su sección de vías/tipos (nunca la
      introducción "¿qué es?"), para que el modelo pueda presentar las dos vías.
+  5. Si la ficha principal y su hermana de _PARES_RELACIONADOS aportan
+     secciones, el contexto empieza con un aviso que las nombra como vías
+     alternativas. Sin él, sus secciones llegan intercaladas con las de
+     otras fichas y el modelo no sabe cuáles describen la misma situación.
+     Solo nombra pares de la lista en los que esté la ficha principal, nunca
+     otras fichas, y sus tokens se reservan del presupuesto.
 
 Si una sección completa no cabe, se usa en su lugar el fragmento encontrado.
 Si no se puede clasificar una sección, el comportamiento es el de antes:
@@ -110,6 +116,20 @@ class _Item:
     clave: str
     texto: str
     respaldo: str = ""   # fragmento encontrado, por si la sección no cabe
+    ficha: str = ""
+
+
+def aviso_vias(titulos: list[tuple[str, str]]) -> str:
+    """Aviso que encabeza el contexto cuando entran dos vías alternativas."""
+    lineas = [
+        f"AVISO: «{a}» y «{b}» son vías alternativas para una misma situación; "
+        "cuál corresponde depende de la situación del estudiante. Si la pregunta es "
+        "sobre esa situación y no dice cuál es la suya, presenta las dos, cada una con "
+        "la condición que la distingue. Si la pregunta es sobre otro trámite, no apliques "
+        "este aviso."
+        for a, b in titulos
+    ]
+    return "\n".join(lineas)
 
 
 def _norm(texto: str) -> str:
@@ -229,10 +249,13 @@ def armar_contexto(
             # Índice antiguo: el fragmento está indexado pero la ficha ya no
             # está en disco (o nunca expuso secciones). Se usa el fragmento,
             # que es la única evidencia disponible.
-            return [_Item(r.id or f"{ficha_id}:{i}", r.texto)
+            return [_Item(r.id or f"{ficha_id}:{i}", r.texto, ficha=ficha_id)
                     for i, r in enumerate(ordenados) if r.ficha_id == ficha_id]
-        return _ordenar(todas, encontradas, tipos_pedidos, principal, secciones,
-                        relacionada=(ficha_id in vinculadas) if relacionada is None else relacionada)
+        items = _ordenar(todas, encontradas, tipos_pedidos, principal, secciones,
+                         relacionada=(ficha_id in vinculadas) if relacionada is None else relacionada)
+        for item in items:
+            item.ficha = ficha_id
+        return items
 
     colas.append(cola(fichas[0], True))
 
@@ -251,9 +274,28 @@ def armar_contexto(
     for ficha_id in fichas[1:]:
         colas.append(cola(ficha_id, False))
 
+    def titulo(ficha_id: str) -> str:
+        s = secciones.secciones_de_ficha(ficha_id)
+        return s[0].titulo if s else ficha_id
+
+    def pares_en(presentes: set[str]) -> list[tuple[str, str]]:
+        # Solo los pares de la ficha principal: una hermana que entra de
+        # relleno por otra ficha no debe presentarse como opción.
+        return [(a, b) for a, b in _PARES_RELACIONADOS
+                if fichas[0] in (a, b) and a in presentes and b in presentes]
+
+    # Se reserva el aviso más largo posible (pares candidatos); al final solo
+    # se nombran los pares cuyas dos fichas aportaron secciones.
+    candidatas = set(fichas) | set(extras[:2])
+    reserva = 0
+    if INCLUIR_RELACIONADAS and pares_en(candidatas):
+        reserva = estimar_tokens(aviso_vias([(titulo(a), titulo(b))
+                                             for a, b in pares_en(candidatas)]))
+
     partes: list[str] = []
     usados: list[str] = []
-    total = 0
+    fichas_usadas: set[str] = set()
+    total = reserva
 
     def agregar(item: _Item) -> bool:
         nonlocal total
@@ -267,6 +309,7 @@ def armar_contexto(
             if total + n <= max_tokens:
                 usados.append(item.clave)
                 partes.append(limpio)
+                fichas_usadas.add(item.ficha)
                 total += n
                 return True
         return False
@@ -282,6 +325,10 @@ def armar_contexto(
                         progreso = True
                         break
 
-    log.debug("Contexto: fichas=%s pedidos=%s secciones=%s tokens=%d/%d",
-              fichas, tipos_pedidos, usados, total, max_tokens)
+    pares = pares_en(fichas_usadas) if reserva else []
+    if pares:
+        partes.insert(0, aviso_vias([(titulo(a), titulo(b)) for a, b in pares]))
+
+    log.debug("Contexto: fichas=%s pedidos=%s secciones=%s vias=%s tokens=%d/%d",
+              fichas, tipos_pedidos, usados, pares, total, max_tokens)
     return partes
